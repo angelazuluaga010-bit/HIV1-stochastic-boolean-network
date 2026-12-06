@@ -1,0 +1,62 @@
+# =====================================================================
+# .gitignore — hiv1-stochastic-boolean-network
+# NOTE: index.html (root) and results/figures/*.png are deliberately
+# TRACKED: they are published through GitHub Pages and the README.
+# =====================================================================
+
+# ---- R / RStudio -----------------------------------------------------
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.Renviron
+*.Rproj
+rsconnect/
+
+# ---- knitr / R Markdown intermediates ---------------------------------
+*_cache/
+*_files/
+*.knit.md
+*.utf8.md
+# HTML knitted next to the source (the published report is ./index.html)
+scripts/*.html
+
+# ---- renv (in case it is adopted later) --------------------------------
+renv/library/
+renv/staging/
+renv/local/
+
+# ---- Conda --------------------------------------------------------------
+.conda/
+conda-meta/
+*.conda
+*.tar.bz2
+
+# ---- HPC / batch job logs ----------------------------------------------
+*.out
+*.err
+slurm-*.out
+*.log
+
+# ---- Editors and IDEs ----------------------------------------------------
+.vscode/
+.idea/
+.positron/
+*.swp
+*~
+
+# ---- Operating system -----------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+*:Zone.Identifier
+
+# ---- Local reference material (copyrighted / not redistributable) --------
+*.pdf
+
+# ---- Legacy coursework drafts (Spanish, superseded by scripts/) ----------
+Informe_redes_boleanas_VIH_Echavarria-Angela.Rmd
+Informe_redes_boleanas_VIH_Echavarria-Angela.html
+Taller redes booleanas estocasticas-VIH_AngelaEchavarria.Rmd
+Red_boleana_VIH_AE.R
+Reglas_VIH_AE

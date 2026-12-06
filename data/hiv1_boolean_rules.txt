@@ -1,0 +1,8 @@
+targets, factors
+TNFa, TNFa
+NFkB, TNFa | Tat
+HMTs, vncRNA
+LTR5, NFkB & !HMTs
+vncRNA, LTR5 & !Tat
+Tat, LTR5 & !vncRNA
+p24Gag, Tat & !vncRNA

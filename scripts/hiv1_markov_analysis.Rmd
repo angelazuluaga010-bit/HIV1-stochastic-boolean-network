@@ -1,0 +1,583 @@
+---
+title: "Stochastic Boolean Network Model of HIV-1 Latency"
+subtitle: "Markov-chain analysis of noise-driven latency reversal in a reduced 7-node gene regulatory network"
+author: "Angela Patricia Echavarría Zuluaga"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    theme: flatly
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, warning = FALSE, message = FALSE,
+  fig.align = "center", fig.width = 8, fig.height = 5, dpi = 150
+)
+
+# Resolve the project root so the document knits identically from RStudio
+# (working directory = scripts/) or from the repository root.
+project_root <- if (file.exists("data/hiv1_boolean_rules.txt")) "." else ".."
+knitr::opts_knit$set(root.dir = normalizePath(project_root))
+```
+
+# Introduction and biological background
+
+HIV-1 is an RNA retrovirus that permanently integrates into the host-cell genome
+through reverse transcription. Although combination antiretroviral therapy (cART)
+suppresses active replication, it cannot eliminate the reservoir of resting
+CD4^+^ T lymphocytes that harbour the provirus in a state of **viral latency**,
+which is the main barrier to a cure. Viral reactivation depends on the 5' LTR
+promoter, on transcriptional amplification by the viral protein Tat, and is
+reported here by the expression of p24Gag as a marker of productive replication.
+
+# Research question and objective
+
+* **Question:** Why is it so difficult to achieve stable reactivation of the
+  latent provirus, even under immune stimulation or latency-reversing agents?
+* **Objective:** Build a reduced *stochastic* Boolean model of the HIV-1
+  regulatory circuit to analyse the feedback dynamics that decide between latency
+  and activation, and to quantify the impact of intrinsic stochastic noise.
+
+# Reference model
+
+> Bensussen, A., Torres-Sosa, C., Gonzalez, R. A., & Díaz, J. (2018).
+> Dynamics of the gene regulatory network of HIV-1 and the role of viral
+> non-coding RNAs on latency reversion. *Frontiers in Physiology*, 9, 1364.
+> <https://doi.org/10.3389/fphys.2018.01364>
+
+The 7-node network used here is a reduction of the 20-node network published by
+Bensussen et al. (2018). Its Boolean update rules are:
+
+| Node     | Update rule                 |
+|----------|-----------------------------|
+| `TNFa`   | `TNFa`                      |
+| `NFkB`   | `TNFa OR Tat`               |
+| `HMTs`   | `vncRNA`                    |
+| `LTR5`   | `NFkB AND NOT HMTs`         |
+| `vncRNA` | `LTR5 AND NOT Tat`          |
+| `Tat`    | `LTR5 AND NOT vncRNA`       |
+| `p24Gag` | `Tat AND NOT vncRNA`        |
+
+# Setup
+
+```{r libraries}
+library(BoolNet)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(gridExtra)
+```
+
+```{r load-network}
+set.seed(2026)  # fixed seed for reproducibility
+
+net     <- loadNetwork("data/hiv1_boolean_rules.txt")
+genes   <- net$genes
+n_nodos <- length(genes)
+p24_idx <- which(genes == "p24Gag")
+
+# Output directory for publication-quality figures
+fig_dir <- "results/figures"
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Shared visual identity for all figures (Okabe-Ito colour-blind-safe palette)
+theme_pub <- theme_bw(base_size = 12) +
+  theme(
+    plot.title       = element_text(face = "bold"),
+    panel.grid.minor = element_blank(),
+    legend.position  = "bottom",
+    strip.background = element_rect(fill = "grey92"),
+    strip.text       = element_text(face = "bold")
+  )
+col_latency    <- "#0072B2"
+col_activation <- "#D55E00"
+col_neutral    <- "grey35"
+```
+
+# Stochastic update scheme
+
+At each time step the successor state is first computed deterministically with
+the synchronous update function of `BoolNet`. Noise is then applied
+independently to each of the $n$ nodes: a Bernoulli trial with success
+probability $p$ (the noise level) decides whether the node's logical value is
+flipped ($y \rightarrow 1 - y$) or kept.
+
+```{r stochastic-step}
+stochastic_step <- function(state, p) {
+  # state: named 0/1 vector with the 7 nodes
+  # 1. deterministic synchronous step
+  y <- stateTransition(net, state, type = "synchronous")
+  # 2. each node is flipped independently with probability p
+  flips <- rbinom(n_nodos, size = 1, prob = p)  # 1 = "error", 0 = "no error"
+  y_noisy <- ifelse(flips == 1, 1 - y, y)
+  names(y_noisy) <- genes
+  return(y_noisy)
+}
+```
+
+# Reference states (attractors of the deterministic network)
+
+The five reference states correspond to the synchronous attractors of the
+deterministic network: three fixed points and one 2-state latency cycle.
+
+```{r reference-states}
+latencia_total      <- c(TNFa = 0, NFkB = 0, HMTs = 0, LTR5 = 0, vncRNA = 0, Tat = 0, p24Gag = 0)
+activacion_autonoma <- c(TNFa = 0, NFkB = 1, HMTs = 0, LTR5 = 1, vncRNA = 0, Tat = 1, p24Gag = 1)
+activacion_estimulo <- c(TNFa = 1, NFkB = 1, HMTs = 0, LTR5 = 1, vncRNA = 0, Tat = 1, p24Gag = 1)
+ciclo_A             <- c(TNFa = 1, NFkB = 1, HMTs = 1, LTR5 = 1, vncRNA = 0, Tat = 0, p24Gag = 0)
+ciclo_B             <- c(TNFa = 1, NFkB = 1, HMTs = 0, LTR5 = 0, vncRNA = 1, Tat = 1, p24Gag = 0)
+
+estados_relevantes <- list(
+  "Total Latency"         = latencia_total,
+  "Autonomous Activation" = activacion_autonoma,
+  "Stimulated Activation" = activacion_estimulo,
+  "Latency Cycle A"       = ciclo_A,
+  "Latency Cycle B"       = ciclo_B
+)
+```
+
+# Monte Carlo simulation across noise levels
+
+Trajectories of length $T = 150$ time steps are simulated from the
+**Total Latency** state, with `n_reps = 300` independent replicates per noise
+level. The primary metric is the **fraction of time in latency**: the proportion
+of time steps in which the productive-infection reporter `p24Gag` remains OFF (0).
+
+```{r simulate-function}
+simulate_stochastic <- function(start_state, p, T) {
+  traj <- matrix(NA, nrow = T + 1, ncol = n_nodos,
+                 dimnames = list(NULL, genes))
+  traj[1, ] <- start_state
+  x <- start_state
+  for (t in 2:(T + 1)) {
+    x <- stochastic_step(x, p)
+    traj[t, ] <- x
+  }
+  return(traj)
+}
+```
+
+```{r monte-carlo}
+# Global simulation parameters
+noise_levels <- c(0, 0.01, 0.05, 0.10, 0.20)
+T      <- 150
+n_reps <- 300
+
+# Storage: per-replicate latency fractions and full trajectory arrays
+# (dimensions: replicate x time x node) reused by every downstream figure
+resultados <- list()
+sims       <- list()
+
+for (p in noise_levels) {
+  frac_latencia <- numeric(n_reps)
+  arr <- array(NA_real_, dim = c(n_reps, T + 1, n_nodos))
+
+  for (r in seq_len(n_reps)) {
+    traj <- simulate_stochastic(latencia_total, p, T)
+    arr[r, , ] <- traj
+    frac_latencia[r] <- mean(traj[, "p24Gag"] == 0)
+  }
+
+  resultados[[as.character(p)]] <- frac_latencia
+  sims[[as.character(p)]]       <- arr
+
+  cat(sprintf("p = %.2f  ->  mean fraction of time in Latency = %.4f\n",
+              p, mean(frac_latencia)))
+}
+
+mean_lat <- sapply(resultados, mean)
+```
+
+## Interpretation
+
+The results show a direct, quantitative relationship between the intensity of
+intrinsic noise ($p$) and the stability of the latent state.
+
+* **No noise ($p = 0$):** the network behaves deterministically; the mean
+  latency fraction is `r sprintf("%.4f", mean_lat[["0"]])`, i.e. the system
+  remains trapped in the Total Latency attractor indefinitely.
+* **Low noise ($p = 0.01$):** perturbations appear, but the mean latency
+  fraction only drops to `r sprintf("%.2f", mean_lat[["0.01"]])`, showing that
+  the latent state is highly resilient to small fluctuations.
+* **Moderate to high noise ($p = 0.05$–$0.20$):** as $p$ grows, spontaneous bit
+  flips push the system out of the latency attractor more often. For
+  $p = 0.20$ the fraction of time in latency falls to
+  `r sprintf("%.2f", mean_lat[["0.2"]])`, reflecting frequent transitions
+  towards transient or active states.
+
+**Robustness of latency:** in this 7-node network, HIV-1 latency is robust to
+low levels of stochastic noise; sustained reactivation requires substantial
+perturbations.
+
+# Exact Markov-chain formulation
+
+Because the network has only $2^7 = 128$ states, the stochastic dynamics can be
+written exactly as a discrete-time Markov chain. If $F(x)$ is the deterministic
+synchronous successor of state $x$ and $d_H$ is the Hamming distance, the
+transition probability from state $x$ to state $x'$ is
+
+$$
+P_{x \to x'} = p^{\,d_H(F(x),\,x')}\,(1-p)^{\,n - d_H(F(x),\,x')}.
+$$
+
+The stationary distribution $\pi$ satisfies $\pi P = \pi$ and is obtained as the
+leading left eigenvector of $P$. For $p > 0$ the chain is irreducible and
+aperiodic, so $\pi$ is unique.
+
+```{r markov-functions}
+build_transition_matrix <- function(p) {
+  states_df <- expand.grid(rep(list(c(0L, 1L)), n_nodos))
+  colnames(states_df) <- genes
+  states_mat <- as.matrix(states_df)
+  n_states   <- nrow(states_mat)
+
+  y_mat <- t(apply(states_mat, 1, function(row) {
+    s <- as.numeric(row); names(s) <- genes
+    as.numeric(stateTransition(net, state = s, type = "synchronous"))
+  }))
+
+  P <- matrix(0, n_states, n_states)
+  for (i in seq_len(n_states)) {
+    diff <- rowSums(sweep(states_mat, 2, y_mat[i, ], FUN = "!="))
+    P[i, ] <- (p ^ diff) * ((1 - p) ^ (n_nodos - diff))
+  }
+  list(P = P, states = states_mat)
+}
+
+stationary_distribution <- function(P) {
+  ev  <- eigen(t(P))
+  idx <- which.min(Mod(ev$values - 1))
+  pi  <- Re(ev$vectors[, idx])
+  pi  <- abs(pi)
+  pi / sum(pi)
+}
+```
+
+# Visualisation of the stochastic system
+
+## Figure 1 — Deterministic vs. stochastic trajectories
+
+```{r fig1-trajectories, fig.height = 6}
+t_seq            <- 0:T
+nodos_a_graficar <- c("p24Gag", "Tat", "vncRNA")
+det_traj <- sims[["0"]][1, , ]     # first replicate, p = 0
+sto_traj <- sims[["0.05"]][1, , ]  # first replicate, p = 0.05
+
+traj_df <- bind_rows(
+  data.frame(Time = t_seq, det_traj[, match(nodos_a_graficar, genes)],
+             Scenario = "Deterministic (p = 0)"),
+  data.frame(Time = t_seq, sto_traj[, match(nodos_a_graficar, genes)],
+             Scenario = "Stochastic (p = 0.05)")
+)
+colnames(traj_df)[2:4] <- nodos_a_graficar
+
+traj_long <- traj_df %>%
+  pivot_longer(all_of(nodos_a_graficar), names_to = "Node", values_to = "State") %>%
+  mutate(Node = factor(Node, levels = nodos_a_graficar))
+
+fig1 <- ggplot(traj_long, aes(Time, State, colour = Scenario, linewidth = Scenario)) +
+  geom_step() +
+  facet_wrap(~ Node, ncol = 1) +
+  scale_y_continuous(breaks = c(0, 1), limits = c(-0.1, 1.1)) +
+  scale_colour_manual(values = c(col_neutral, col_activation)) +
+  scale_linewidth_manual(values = c(1.4, 0.5)) +
+  labs(title = "Figure 1. Deterministic vs. stochastic trajectories",
+       subtitle = "First replicate, starting from Total Latency",
+       x = "Time step", y = "Node state (0 = OFF, 1 = ON)",
+       colour = NULL, linewidth = NULL) +
+  theme_pub
+
+fig1
+ggsave(file.path(fig_dir, "fig1_stochastic_trajectories.png"),
+       fig1, width = 8, height = 6, dpi = 300)
+```
+
+Without noise the system remains OFF, trapped in stable latency. Once noise is
+introduced, spontaneous reactivation pulses appear: both Tat and p24Gag switch
+ON intermittently, showing that stochastic fluctuations alone are sufficient to
+drive the virus out of its resting state.
+
+## Figure 2 — Visit frequency of the reference states
+
+```{r fig2-visit-frequency}
+freq_mat <- matrix(0, nrow = length(estados_relevantes), ncol = length(noise_levels),
+                   dimnames = list(names(estados_relevantes), as.character(noise_levels)))
+for (p in noise_levels) {
+  arr  <- sims[[as.character(p)]]
+  flat <- matrix(arr, ncol = n_nodos)  # rows = (replicate, time) pairs
+  for (nombre in names(estados_relevantes)) {
+    s <- estados_relevantes[[nombre]]
+    freq_mat[nombre, as.character(p)] <- mean(colSums(t(flat) == s) == n_nodos)
+  }
+}
+
+freq_df <- as.data.frame(freq_mat) %>%
+  mutate(State = factor(rownames(freq_mat), levels = names(estados_relevantes))) %>%
+  pivot_longer(-State, names_to = "p", values_to = "Frequency") %>%
+  mutate(p = factor(paste0("p = ", p), levels = paste0("p = ", noise_levels)))
+
+fig2 <- ggplot(freq_df, aes(State, Frequency, fill = p)) +
+  geom_col(position = position_dodge(width = 0.85), width = 0.8) +
+  scale_fill_manual(values = colorRampPalette(c("grey75", "#08306B"))(length(noise_levels))) +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.02))) +
+  labs(title = "Figure 2. Visit frequency of the reference states",
+       x = NULL, y = "Visit frequency", fill = "Noise level") +
+  theme_pub +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+
+fig2
+ggsave(file.path(fig_dir, "fig2_attractor_visit_frequency.png"),
+       fig2, width = 8, height = 5, dpi = 300)
+```
+
+As noise increases, the Total Latency bar drops sharply and the system spends
+more time in transient or activation states. The HIV-1 regulatory network
+progressively loses its commitment to the latent phenotype as the intracellular
+environment becomes noisier.
+
+## Figure 3 — Exact Markov probabilities vs. Monte Carlo estimates
+
+```{r fig3-markov-vs-mc}
+p_exact   <- c(0.01, 0.05, 0.10, 0.20)
+exact_lat <- numeric(length(p_exact))
+for (i in seq_along(p_exact)) {
+  res      <- build_transition_matrix(p_exact[i])
+  pi       <- stationary_distribution(res$P)
+  lat_mask <- res$states[, "p24Gag"] == 0
+  exact_lat[i] <- sum(pi[lat_mask])
+}
+exact_act <- 1 - exact_lat
+
+mc_lat <- sapply(as.character(noise_levels), function(pc) {
+  mean(sims[[pc]][, , p24_idx] == 0)
+})
+
+exact_df <- data.frame(p = p_exact, `P(Latency)` = exact_lat,
+                       `P(Activation)` = exact_act, check.names = FALSE) %>%
+  pivot_longer(-p, names_to = "Quantity", values_to = "Probability")
+mc_df <- data.frame(p = noise_levels, `P(Latency)` = mc_lat,
+                    `P(Activation)` = 1 - mc_lat, check.names = FALSE) %>%
+  pivot_longer(-p, names_to = "Quantity", values_to = "Probability")
+
+fig3 <- ggplot(exact_df, aes(p, Probability, colour = Quantity)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  geom_point(data = mc_df, aes(shape = "Monte Carlo estimate"),
+             size = 3, stroke = 1.1) +
+  scale_colour_manual(values = c("P(Latency)" = col_latency,
+                                 "P(Activation)" = col_activation),
+                      name = "Exact stationary (Markov)") +
+  scale_shape_manual(values = c("Monte Carlo estimate" = 4), name = NULL) +
+  scale_y_continuous(limits = c(0, 1.05)) +
+  labs(title = "Figure 3. Probability of remaining in Latency vs. Activation",
+       x = "Noise intensity (p)", y = "Probability") +
+  theme_pub +
+  theme(legend.box = "vertical")
+
+fig3
+ggsave(file.path(fig_dir, "fig3_markov_vs_montecarlo.png"),
+       fig3, width = 8, height = 5, dpi = 300)
+```
+
+A dose–response relationship emerges: the stronger the perturbations, the lower
+the probability that the cell keeps the viral genome silenced, falling from
+`r sprintf("%.1f%%", 100 * exact_lat[1])` at $p = 0.01$ to
+`r sprintf("%.1f%%", 100 * exact_lat[length(exact_lat)])` at $p = 0.20$. At the
+population level this implies a growing risk of cells actively transcribing the
+virus. Note that the Monte Carlo trajectories start in Total Latency and have a
+finite horizon ($T = 150$), so they approach but need not equal the exact
+stationary values.
+
+## Figure 4 — Latency escape dynamics
+
+```{r fig4-escape-dynamics, fig.height = 7}
+escape_times <- numeric(length(noise_levels))
+prop_never   <- numeric(length(noise_levels))
+for (i in seq_along(noise_levels)) {
+  arr <- sims[[as.character(noise_levels[i])]]
+  p24 <- arr[, , p24_idx]
+  first_escape <- apply(p24, 1, function(row) {
+    w <- which(row == 1)
+    if (length(w) == 0) T + 1 else w[1] - 1
+  })
+  prop_never[i] <- mean(first_escape > T)
+  valid <- first_escape[first_escape <= T]
+  escape_times[i] <- if (length(valid) > 0) mean(valid) else NA
+}
+
+escape_df <- data.frame(
+  p            = factor(noise_levels),
+  escape_time  = escape_times,
+  prop_never   = prop_never
+)
+
+panel_a <- ggplot(escape_df, aes(p, escape_time)) +
+  geom_col(fill = col_latency, width = 0.7, na.rm = TRUE) +
+  geom_text(data = filter(escape_df, is.na(escape_time)),
+            aes(y = 0, label = "no escape"), vjust = -0.5, size = 3.5) +
+  labs(title = "A. Mean time to first escape from latency",
+       x = NULL, y = "Mean escape time (steps)") +
+  theme_pub
+
+panel_b <- ggplot(escape_df, aes(p, prop_never, group = 1)) +
+  geom_line(colour = col_activation, linewidth = 1) +
+  geom_point(colour = col_activation, size = 2.5) +
+  scale_y_continuous(limits = c(0, 1.05)) +
+  labs(title = "B. Proportion of replicates that never escape",
+       x = "Noise intensity (p)", y = "Proportion never escaping") +
+  theme_pub
+
+fig4 <- arrangeGrob(panel_a, panel_b, ncol = 1,
+                    top = grid::textGrob("Figure 4. Stability of latency under noise",
+                                         gp = grid::gpar(fontface = "bold", fontsize = 14)))
+grid::grid.newpage()
+grid::grid.draw(fig4)
+ggsave(file.path(fig_dir, "fig4_latency_escape_dynamics.png"),
+       fig4, width = 8, height = 7, dpi = 300)
+```
+
+At $p = 0$, 100% of the replicates remain latent for the whole simulation. At
+very low noise ($p = 0.01$) most replicates eventually escape
+(`r sprintf("%.0f%%", 100 * prop_never[2])` never do within $T = 150$), but the
+latency attractor still holds them for
+`r sprintf("%.1f", escape_times[2])` steps on average before the first
+p24Gag pulse.
+Beyond a critical noise level, however, the mean escape time collapses to
+`r sprintf("%.1f", escape_times[length(escape_times)])` steps at $p = 0.20$.
+HIV-1 latency is therefore resilient to small fluctuations but highly vulnerable
+to moderate perturbations.
+
+## Figure 5 — Transitions between macro-regions
+
+```{r fig5-macroregion-transitions}
+heat <- matrix(NA, nrow = length(noise_levels), ncol = 4,
+               dimnames = list(paste0("p = ", noise_levels),
+                               c("Lat->Lat", "Lat->Act", "Act->Lat", "Act->Act")))
+for (i in seq_along(noise_levels)) {
+  arr <- sims[[as.character(noise_levels[i])]]
+  p24 <- arr[, , p24_idx]
+  cur <- p24[, -(T + 1)]
+  nxt <- p24[, -1]
+  for (combo in list(c(0, 0, 1), c(0, 1, 2), c(1, 0, 3), c(1, 1, 4))) {
+    a <- combo[1]; b <- combo[2]; col_idx <- combo[3]
+    mask  <- (cur == a)
+    denom <- sum(mask)
+    heat[i, col_idx] <- if (denom > 0) sum(mask & (nxt == b)) / denom else NA
+  }
+}
+
+heat_df <- as.data.frame(heat) %>%
+  mutate(p = factor(rownames(heat), levels = rev(rownames(heat)))) %>%
+  pivot_longer(-p, names_to = "Transition", values_to = "Probability") %>%
+  mutate(Transition = factor(Transition, levels = colnames(heat)),
+         label = ifelse(is.na(Probability), "NA", sprintf("%.2f", Probability)))
+
+fig5 <- ggplot(heat_df, aes(Transition, p, fill = Probability)) +
+  geom_tile(colour = "white", linewidth = 0.8) +
+  geom_text(aes(label = label), size = 4) +
+  scale_fill_gradient(low = "#FFFFE0", high = "#08519C",
+                      limits = c(0, 1), na.value = "grey85") +
+  labs(title = "Figure 5. Transition probabilities between macro-regions",
+       subtitle = "Lat = p24Gag OFF; Act = p24Gag ON (one-step, pooled over replicates)",
+       x = NULL, y = "Noise level", fill = "Probability") +
+  theme_pub +
+  theme(panel.grid = element_blank(), legend.position = "right")
+
+fig5
+ggsave(file.path(fig_dir, "fig5_macroregion_transitions.png"),
+       fig5, width = 8, height = 5, dpi = 300)
+```
+
+Even under high noise, the probability of returning from an active state back to
+latency remains high (`Act->Lat` = `r sprintf("%.2f", heat[nrow(heat), "Act->Lat"])`
+at $p = 0.20$). This points to strong self-repression mechanisms in the HIV-1
+circuit, mediated by viral non-coding RNAs as discussed by Bensussen et al.
+(2018): the architecture of the gene regulatory network rapidly pushes the
+provirus back to latency, which may help infected cells evade immune detection.
+
+## Figure 6 — Effective reproduction number
+
+As an illustrative, heuristic link between single-cell dynamics and within-host
+viral spread, the effective reproduction number is approximated as
+$R_{\text{eff}}(p) = R_0 \cdot P(\text{Activation} \mid p)$, using the
+within-host basic reproduction number of acute HIV-1 infection
+($R_0$ median = 8, range 4.9–11; Ribeiro et al., 2010, *Journal of Virology*).
+This is a simplifying assumption of this project, not a result of
+Bensussen et al. (2018).
+
+```{r fig6-reff}
+R0_med <- 8; R0_min <- 4.9; R0_max <- 11
+reff_df <- data.frame(
+  p     = p_exact,
+  r_med = R0_med * exact_act,
+  r_min = R0_min * exact_act,
+  r_max = R0_max * exact_act
+)
+
+fig6 <- ggplot(reff_df, aes(p)) +
+  geom_ribbon(aes(ymin = r_min, ymax = r_max, fill = "R0 range [4.9, 11]"),
+              alpha = 0.25) +
+  geom_line(aes(y = r_med, colour = "Median R_eff (R0 = 8)"), linewidth = 1) +
+  geom_point(aes(y = r_med, colour = "Median R_eff (R0 = 8)"), size = 2) +
+  geom_hline(aes(yintercept = 1, linetype = "Critical threshold R = 1"),
+             colour = col_neutral) +
+  scale_fill_manual(values = col_activation, name = NULL) +
+  scale_colour_manual(values = col_activation, name = NULL) +
+  scale_linetype_manual(values = "dashed", name = NULL) +
+  scale_y_continuous(limits = c(0, max(reff_df$r_max) * 1.05)) +
+  labs(title = "Figure 6. Estimated effective reproduction number vs. noise",
+       x = "Noise intensity (p)",
+       y = expression(R[eff](p))) +
+  theme_pub
+
+fig6
+ggsave(file.path(fig_dir, "fig6_effective_reproduction_number.png"),
+       fig6, width = 8, height = 5, dpi = 300)
+
+p_cross <- reff_df$p[which(reff_df$r_med > 1)[1]]
+```
+
+$R_{\text{eff}} > 1$ indicates that the infection can be sustained and spread
+within the host. At the lowest noise level ($p = 0.01$) the median
+$R_{\text{eff}}$ is `r sprintf("%.2f", reff_df$r_med[1])`, i.e. below 1:
+sporadic viral rebounds are insufficient to establish a generalised active
+infection. The median curve first exceeds the critical threshold at
+$p =$ `r p_cross` ($R_{\text{eff}} =$
+`r sprintf("%.2f", reff_df$r_med[reff_df$p == p_cross])`), suggesting that,
+under this heuristic, moderate intracellular noise combined with interruption
+of antiretroviral therapy would be sufficient for viral rebound.
+
+# Conclusion
+
+The stochastic Boolean model shows that the HIV-1 latent state is highly
+resilient to minor fluctuations but vulnerable to moderate perturbations, which
+induce viral reactivation and raise the estimated effective reproduction number
+above the critical threshold. These results support the hypothesis, put
+forward by Bensussen et al. (2018), that viral self-repression mechanisms
+favour the persistence of the latent reservoir in CD4^+^ T cells despite an
+unstable intracellular environment.
+
+# References
+
+* Bensussen, A., Torres-Sosa, C., Gonzalez, R. A., & Díaz, J. (2018). Dynamics
+  of the gene regulatory network of HIV-1 and the role of viral non-coding RNAs
+  on latency reversion. *Frontiers in Physiology*, 9, 1364.
+  <https://doi.org/10.3389/fphys.2018.01364>
+* Ribeiro, R. M., Qin, L., Chavez, L. L., Li, D., Self, S. G., & Perelson, A. S.
+  (2010). Estimation of the initial viral growth rate and basic reproductive
+  number during acute HIV-1 infection. *Journal of Virology*, 84(12),
+  6096–6102. <https://doi.org/10.1128/JVI.00127-10>
+* Müssel, C., Hopfensitz, M., & Kestler, H. A. (2010). BoolNet — an R package
+  for generation, reconstruction and analysis of Boolean networks.
+  *Bioinformatics*, 26(10), 1378–1380.
+  <https://doi.org/10.1093/bioinformatics/btq124>
+
+# Session information
+
+```{r session-info}
+sessionInfo()
+```
